@@ -35,6 +35,11 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     private static let connectTimeout: TimeInterval = 10
     private static let stateTimeout: TimeInterval = 10
 
+    /// Folga antes de voltar a esperar por uma impressora que recusou ou
+    /// deixou pela metade a conexão automática. Rearmar na hora viraria um
+    /// laço com uma impressora que sempre recusa.
+    private static let autoConnectRetryDelay: TimeInterval = 5
+
     // Tudo daqui até o fim do bloco só é lido e escrito na `bluetoothQueue`,
     // que é também a fila dos delegates do CoreBluetooth.
     private let bluetoothQueue = DispatchQueue(label: "com.easy_blue_printer.bluetooth")
@@ -48,6 +53,19 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     private var writableCharacteristic: CBCharacteristic?
     private var connectionSemaphore: DispatchSemaphore?
     private var pendingServiceCount: Int = 0
+
+    /// A impressora que o app quer de volta sempre que ela aparecer. Fica
+    /// guardada mesmo conectada: é ela que rearma a espera depois de uma queda.
+    private var autoConnectIdentifier: UUID?
+
+    /// O periférico da espera em curso — do pedido até a impressora ficar
+    /// pronta. O CoreBluetooth só conecta em quem a app segura uma referência.
+    private var autoConnectPeripheral: CBPeripheral?
+    private var autoDiscoveryAttempt = 0
+
+    /// Avisa só o que ninguém pediu: queda e conexão automática. Chamado na
+    /// `bluetoothQueue`.
+    private var connectionListener: ((Bool) -> Void)?
 
     /// Uma conexão por vez: a reconexão automática da abertura e o toque do
     /// usuário podem chegar juntos, e dois `connect` dividindo o mesmo
@@ -154,6 +172,10 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
             guard let peripheral = self.knownPeripheral(identifier) else { return .unknownDevice }
 
             self.bluetoothManager.stopScan()
+            if let waiting = self.autoConnectPeripheral, waiting.identifier != identifier {
+                self.bluetoothManager.cancelPeripheralConnection(waiting)
+            }
+            self.autoConnectPeripheral = nil
             if let current = self.connectedPeripheral, current.identifier != identifier {
                 self.bluetoothManager.cancelPeripheralConnection(current)
             }
@@ -197,17 +219,53 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
                         self.connectedPeripheral = nil
                         self.writableCharacteristic = nil
                     }
+                    // O cancelamento acima levou junto a espera automática.
+                    self.scheduleAutoConnect()
+                } else if self.autoConnectIdentifier != identifier {
+                    // O usuário trocou de impressora: a antiga não pode mais
+                    // voltar sozinha.
+                    self.autoConnectIdentifier = nil
                 }
                 return ready
             }
         }
     }
 
+    public func setConnectionListener(_ listener: ((Bool) -> Void)?) {
+        bluetoothQueue.async { self.connectionListener = listener }
+    }
+
+    /// Deixa com o iOS a espera pela impressora: o `connect` do CoreBluetooth
+    /// não expira, então ela conecta quando for ligada ou chegar perto, sem
+    /// busca nem consulta. `false` quando o iPhone não conhece a impressora.
+    public func startAutoConnect(address: String) -> Bool {
+        guard let identifier = UUID(uuidString: address) else { return false }
+
+        return bluetoothQueue.sync {
+            if let waiting = self.autoConnectPeripheral, waiting.identifier != identifier {
+                self.bluetoothManager.cancelPeripheralConnection(waiting)
+                self.autoConnectPeripheral = nil
+            }
+            self.autoConnectIdentifier = identifier
+
+            // Já pronta: quem pediu a espera pode ter perdido o aviso.
+            if self.connectedPeripheral?.identifier == identifier, self.isReady {
+                self.connectionListener?(true)
+                return true
+            }
+            return self.armAutoConnect()
+        }
+    }
+
     public func disconnectFromDevice() -> Bool {
         bluetoothQueue.sync {
-            for peripheral in [self.connectedPeripheral, self.connectingPeripheral].compactMap({ $0 }) {
+            self.autoConnectIdentifier = nil
+            for peripheral in [
+                self.connectedPeripheral, self.connectingPeripheral, self.autoConnectPeripheral
+            ].compactMap({ $0 }) {
                 self.bluetoothManager.cancelPeripheralConnection(peripheral)
             }
+            self.autoConnectPeripheral = nil
             self.connectedPeripheral = nil
             self.writableCharacteristic = nil
             self.connectionSemaphore?.signal()
@@ -252,9 +310,7 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     public func isConnected() -> Bool {
-        return bluetoothQueue.sync {
-            self.connectedPeripheral?.state == .connected && self.writableCharacteristic != nil
-        }
+        return bluetoothQueue.sync { self.isReady }
     }
 
     public func configurePrinter(paperWidth: Int, heatingTime: Int?, linesPerSecond: Int?) {
@@ -414,6 +470,66 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
 
     // MARK: - Connection helpers (bluetoothQueue only)
 
+    private var isReady: Bool {
+        return connectedPeripheral?.state == .connected && writableCharacteristic != nil
+    }
+
+    /// Entrega ao iOS a espera por `autoConnectIdentifier`. Pode ser chamado a
+    /// qualquer hora: com uma conexão pronta ou em andamento, não faz nada.
+    @discardableResult
+    private func armAutoConnect() -> Bool {
+        guard let identifier = autoConnectIdentifier else { return false }
+        // Com o Bluetooth desligado, `centralManagerDidUpdateState` rearma.
+        guard bluetoothManager.state == .poweredOn else { return true }
+        // Um `connectToDevice` em curso rearma ao terminar, se precisar.
+        guard connectingPeripheral == nil, connectedPeripheral == nil else { return true }
+        guard let peripheral = knownPeripheral(identifier) else { return false }
+
+        autoConnectPeripheral = peripheral
+        if peripheral.state == .connected {
+            startAutoDiscovery(of: peripheral)
+        } else {
+            // Sem `stopScan`: o usuário pode estar com a busca aberta.
+            bluetoothManager.connect(peripheral, options: nil)
+        }
+        return true
+    }
+
+    private func scheduleAutoConnect() {
+        guard autoConnectIdentifier != nil else { return }
+        bluetoothQueue.asyncAfter(deadline: .now() + Self.autoConnectRetryDelay) { [weak self] in
+            self?.armAutoConnect()
+        }
+    }
+
+    /// Aqui não há ninguém bloqueado num semáforo, então o limite da
+    /// descoberta de serviços precisa de relógio próprio.
+    private func startAutoDiscovery(of peripheral: CBPeripheral) {
+        autoDiscoveryAttempt += 1
+        let attempt = autoDiscoveryAttempt
+        discoverServices(of: peripheral)
+        bluetoothQueue.asyncAfter(deadline: .now() + Self.connectTimeout) { [weak self] in
+            guard let self = self,
+                  self.autoDiscoveryAttempt == attempt,
+                  self.isAutoConnecting(peripheral) else { return }
+            self.abandonAutoConnect(peripheral)
+        }
+    }
+
+    private func isAutoConnecting(_ peripheral: CBPeripheral) -> Bool {
+        return connectingPeripheral == nil && peripheral.identifier == autoConnectPeripheral?.identifier
+    }
+
+    private func abandonAutoConnect(_ peripheral: CBPeripheral) {
+        autoConnectPeripheral = nil
+        if connectedPeripheral?.identifier == peripheral.identifier {
+            connectedPeripheral = nil
+            writableCharacteristic = nil
+        }
+        bluetoothManager.cancelPeripheralConnection(peripheral)
+        scheduleAutoConnect()
+    }
+
     private func discoverServices(of peripheral: CBPeripheral) {
         connectedPeripheral = peripheral
         writableCharacteristic = nil
@@ -459,7 +575,12 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
             // A escrita sem resposta não falha nunca do lado de cá: se a
             // impressora caiu no meio, o envio seguia "com sucesso" para o
             // nada e o app anunciava o cupom como impresso.
-            guard peripheral.state == .connected else { return false }
+            // Conferir a característica pega também a queda seguida de uma
+            // reconexão automática: continuar dali despejaria o meio de um
+            // documento numa impressora recém-iniciada.
+            guard peripheral.state == .connected,
+                  bluetoothQueue.sync(execute: { self.writableCharacteristic === characteristic })
+            else { return false }
 
             let end = min(offset + chunkSize, data.count)
             let chunk = data.subdata(in: offset..<end)
@@ -558,11 +679,26 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
 
         if state != .poweredOn {
             // Desligado, o iOS invalida todos os periféricos sem avisar um a um.
+            let wasReady = connectedPeripheral != nil && writableCharacteristic != nil
             connectedPeripheral = nil
             writableCharacteristic = nil
+            autoConnectPeripheral = nil
             connectionSemaphore?.signal()
             pendingWriteSemaphore?.signal()
+            if wasReady { connectionListener?(false) }
+            return
         }
+
+        // Uma reinicialização do Bluetooth (`.resetting`) volta direto para
+        // cá, sem passar por desligado: a conexão de antes já não existe.
+        if let stale = connectedPeripheral, stale.state != .connected, connectingPeripheral == nil {
+            let wasReady = writableCharacteristic != nil
+            connectedPeripheral = nil
+            writableCharacteristic = nil
+            pendingWriteSemaphore?.signal()
+            if wasReady { connectionListener?(false) }
+        }
+        armAutoConnect()
     }
 
     public func centralManager(_ central: CBCentralManager, didDiscover peripheral: CBPeripheral, advertisementData: [String: Any], rssi RSSI: NSNumber) {
@@ -615,6 +751,10 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     public func centralManager(_ central: CBCentralManager, didConnect peripheral: CBPeripheral) {
+        if isAutoConnecting(peripheral) {
+            startAutoDiscovery(of: peripheral)
+            return
+        }
         guard peripheral.identifier == connectingPeripheral?.identifier else {
             // Conexão que ninguém está esperando — sobra de uma tentativa que
             // já expirou. Ficar com ela seria uma impressora presa à app sem
@@ -628,27 +768,44 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     public func centralManager(_ central: CBCentralManager, didFailToConnect peripheral: CBPeripheral, error: Error?) {
         if peripheral.identifier == connectingPeripheral?.identifier {
             connectionSemaphore?.signal()
+        } else if isAutoConnecting(peripheral) {
+            autoConnectPeripheral = nil
+            scheduleAutoConnect()
         }
     }
 
     public func centralManager(_ central: CBCentralManager, didDisconnectPeripheral peripheral: CBPeripheral, error: Error?) {
-        if peripheral.identifier == connectedPeripheral?.identifier {
+        let isCurrent = peripheral.identifier == connectedPeripheral?.identifier
+        let wasReady = isCurrent && writableCharacteristic != nil
+        if isCurrent {
             connectedPeripheral = nil
             writableCharacteristic = nil
             pendingWriteSemaphore?.signal()
         }
         if peripheral.identifier == connectingPeripheral?.identifier {
             connectionSemaphore?.signal()
+        } else if wasReady {
+            connectionListener?(false)
+            armAutoConnect()
+        } else if isAutoConnecting(peripheral) {
+            // Caiu antes de ficar pronta.
+            autoConnectPeripheral = nil
+            scheduleAutoConnect()
         }
     }
 
     // MARK: - CBPeripheralDelegate
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverServices error: Error?) {
-        guard peripheral.identifier == connectingPeripheral?.identifier else { return }
+        let isAuto = isAutoConnecting(peripheral)
+        guard isAuto || peripheral.identifier == connectingPeripheral?.identifier else { return }
 
         guard error == nil, let services = peripheral.services, !services.isEmpty else {
-            connectionSemaphore?.signal()
+            if isAuto {
+                abandonAutoConnect(peripheral)
+            } else {
+                connectionSemaphore?.signal()
+            }
             return
         }
 
@@ -669,7 +826,8 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
     }
 
     public func peripheral(_ peripheral: CBPeripheral, didDiscoverCharacteristicsFor service: CBService, error: Error?) {
-        guard peripheral.identifier == connectingPeripheral?.identifier else { return }
+        let isAuto = isAutoConnecting(peripheral)
+        guard isAuto || peripheral.identifier == connectingPeripheral?.identifier else { return }
 
         pendingServiceCount -= 1
         guard pendingServiceCount <= 0 else { return }
@@ -678,6 +836,15 @@ public class BluetoothDataSource: NSObject, CBCentralManagerDelegate, CBPeripher
         // respondesse pegava a característica gravável de configuração ou de
         // firmware e a impressora conectava sem imprimir nada.
         writableCharacteristic = PrinterGatt.bestWritableCharacteristic(in: peripheral.services ?? [])
-        connectionSemaphore?.signal()
+        guard isAuto else {
+            connectionSemaphore?.signal()
+            return
+        }
+        if writableCharacteristic == nil {
+            abandonAutoConnect(peripheral)
+        } else {
+            autoConnectPeripheral = nil
+            connectionListener?(true)
+        }
     }
 }

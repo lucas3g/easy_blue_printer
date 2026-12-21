@@ -9,6 +9,8 @@ public class AppModule {
     // Casos de uso
     public static let scanDevicesUseCase = ScanDevicesUseCase(repository: bluetoothRepository)
     public static let connectDeviceUseCase = ConnectDeviceUseCase(repository: bluetoothRepository)
+    public static let startAutoConnectUseCase = StartAutoConnectUseCase(repository: bluetoothRepository)
+    public static let listenConnectionUseCase = ListenConnectionUseCase(repository: bluetoothRepository)
     public static let printUseCase = PrintUseCase(repository: bluetoothRepository)
     public static let disconnectDeviceUseCase = DisconnectDeviceUseCase(repository: bluetoothRepository)
     public static let feedLineUseCase = FeedLineUseCase(repository: bluetoothRepository)

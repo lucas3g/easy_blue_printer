@@ -8,6 +8,7 @@ import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.ConnectDeviceUs
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.DeviceIsConneceted
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.DisconnectDeviceUseCase
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.FeedLineUseCase
+import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.HandleLinkLostUseCase
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.PrintUseCase
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.GetPairedDevices
 import com.maktubcompany.easy_blue_printer.plugin.domain.usecase.PrintImageUseCase
@@ -21,6 +22,7 @@ object AppModule {
     val connectDeviceUseCase = ConnectDeviceUseCase(bluetoothRepository)
     val printUseCase = PrintUseCase(bluetoothRepository)
     val disconnectDeviceUseCase = DisconnectDeviceUseCase(bluetoothRepository)
+    val handleLinkLostUseCase = HandleLinkLostUseCase(bluetoothRepository)
     val feedLineUseCase = FeedLineUseCase(bluetoothRepository)
     val isConnectedUseCase = DeviceIsConneceted(bluetoothRepository)
     val printImageUseCase = PrintImageUseCase(bluetoothRepository)

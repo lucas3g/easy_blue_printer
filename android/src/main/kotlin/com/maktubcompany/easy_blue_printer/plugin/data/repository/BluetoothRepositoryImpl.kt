@@ -20,6 +20,10 @@ class BluetoothRepositoryImpl(
         return dataSource.disconnectToDevice()
     }
 
+    override fun onLinkLost(address: String?): Boolean {
+        return dataSource.onLinkLost(address)
+    }
+
     override fun printData(data: String, size: Int, align: Int, bold: Boolean): Boolean {
         return dataSource.printData(data, size, align, bold)
     }

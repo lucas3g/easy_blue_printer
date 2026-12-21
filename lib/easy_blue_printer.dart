@@ -95,6 +95,27 @@ class EasyBluePrinter {
     return await EasyBluePrinterPlatform.instance.disconnectFromDevice();
   }
 
+  /// Connection changes that did not come from a call: `false` when the
+  /// printer drops (turned off, out of range, Bluetooth turned off) and `true`
+  /// when the system reconnects to the printer given to [startAutoConnect].
+  ///
+  /// The results of [connectToDevice] and [disconnectFromDevice] are not
+  /// repeated here.
+  Stream<bool> get connectionChanges => EasyBluePrinterPlatform.instance.connectionChanges;
+
+  /// Keeps waiting for [device] and connects as soon as it is turned on or
+  /// back in range, with no polling. The wait survives drops and ends with
+  /// [disconnectFromDevice].
+  ///
+  /// Returns `true` when the system took over the wait — follow
+  /// [connectionChanges] to know when it connects. Returns `false` when it
+  /// cannot: always on Android, where Bluetooth Classic has no such feature,
+  /// and on an iPhone that does not know the printer. In that case, call
+  /// [connectToDevice] again from time to time, at a relaxed pace.
+  Future<bool> startAutoConnect(BluetoothDevice device) async {
+    return await EasyBluePrinterPlatform.instance.startAutoConnect(device);
+  }
+
   Future<bool> printData({required String data, required FS fontSize, required TA textAlign, required bool bold}) {
     return _enqueue(
       () => EasyBluePrinterPlatform.instance.printData(data: data, fontSize: fontSize, textAlign: textAlign, bold: bold),

@@ -19,6 +19,16 @@ public class BluetoothRepositoryImpl: BluetoothRepository {
         return dataSource.connectToDevice(address: address)
     }
 
+    // Esperar pela impressora e conectar quando ela aparecer
+    public func startAutoConnect(address: String) -> Bool {
+        return dataSource.startAutoConnect(address: address)
+    }
+
+    // Avisar quedas e conexões automáticas
+    public func setConnectionListener(_ listener: ((Bool) -> Void)?) {
+        dataSource.setConnectionListener(listener)
+    }
+
     // Desconectar do dispositivo atualmente conectado
     public func disconnectFromDevice() -> Bool {
         return dataSource.disconnectFromDevice()
