@@ -1,5 +1,10 @@
 # Changelog
 
+## [2.5.1] - 2026-12-21
+
+### Fixed
+- **Android**: a drop reported while `connectToDevice` was finishing could be lost — the device and the socket were set in two steps, after a call to the system — and the app kept showing the printer as connected. Both are now swapped together under a lock, and the device name is read before connecting.
+
 ## [2.5.0] - 2026-12-21
 
 ### Added
