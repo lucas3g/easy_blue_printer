@@ -8,6 +8,7 @@ import androidx.annotation.NonNull
 import androidx.core.app.ActivityCompat
 import androidx.core.content.ContextCompat
 import io.flutter.embedding.engine.plugins.FlutterPlugin
+import io.flutter.plugin.common.EventChannel
 import io.flutter.plugin.common.MethodCall
 import io.flutter.plugin.common.MethodChannel
 import io.flutter.plugin.common.MethodChannel.MethodCallHandler
@@ -18,14 +19,30 @@ import io.flutter.embedding.engine.plugins.activity.ActivityPluginBinding
 import java.util.concurrent.Executors
 
 /** EasyBluePrinterPlugin */
-class EasyBluePrinterPlugin: FlutterPlugin, MethodCallHandler, ActivityAware {
+class EasyBluePrinterPlugin: FlutterPlugin, MethodCallHandler, EventChannel.StreamHandler, ActivityAware {
   private lateinit var channel : MethodChannel
+  private lateinit var connectionChannel : EventChannel
+  private var connectionSink: EventChannel.EventSink? = null
+
+  // `onReceive` roda na thread principal, que é a que o EventSink exige.
+  private val linkLostReceiver = LinkLostReceiver { connectionSink?.success(false) }
   private var activity: Activity? = null
   private val printExecutor = Executors.newSingleThreadExecutor()
 
   override fun onAttachedToEngine(@NonNull flutterPluginBinding: FlutterPlugin.FlutterPluginBinding) {
     channel = MethodChannel(flutterPluginBinding.binaryMessenger, "easy_blue_printer")
     channel.setMethodCallHandler(this)
+    connectionChannel = EventChannel(flutterPluginBinding.binaryMessenger, "easy_blue_printer/connection")
+    connectionChannel.setStreamHandler(this)
+    linkLostReceiver.register(flutterPluginBinding.applicationContext)
+  }
+
+  override fun onListen(arguments: Any?, events: EventChannel.EventSink?) {
+    connectionSink = events
+  }
+
+  override fun onCancel(arguments: Any?) {
+    connectionSink = null
   }
 
   override fun onMethodCall(call: MethodCall, result: Result) {
@@ -75,6 +92,10 @@ class EasyBluePrinterPlugin: FlutterPlugin, MethodCallHandler, ActivityAware {
           }
         }.start()
       }
+
+      // O Bluetooth clássico não tem espera do sistema: `false` diz ao app que
+      // as novas tentativas são por conta dele.
+      "startAutoConnect" -> result.success(false)
 
       "printData" -> {
         if (!hasBluetoothPermissions()) {
@@ -210,6 +231,9 @@ class EasyBluePrinterPlugin: FlutterPlugin, MethodCallHandler, ActivityAware {
 
   override fun onDetachedFromEngine(binding: FlutterPlugin.FlutterPluginBinding) {
     channel.setMethodCallHandler(null)
+    connectionChannel.setStreamHandler(null)
+    connectionSink = null
+    binding.applicationContext.unregisterReceiver(linkLostReceiver)
   }
 
 

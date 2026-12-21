@@ -12,6 +12,21 @@ class MethodChannelEasyBluePrinter extends EasyBluePrinterPlatform {
   @visibleForTesting
   final methodChannel = const MethodChannel('easy_blue_printer');
 
+  @visibleForTesting
+  final connectionChannel = const EventChannel('easy_blue_printer/connection');
+
+  /// Um stream só para todos: cada `receiveBroadcastStream` novo substituiria
+  /// o ouvinte anterior no lado nativo.
+  late final Stream<bool> _connectionChanges = connectionChannel.receiveBroadcastStream().cast<bool>();
+
+  @override
+  Stream<bool> get connectionChanges => _connectionChanges;
+
+  @override
+  Future<bool> startAutoConnect(BluetoothDevice device) async {
+    return await methodChannel.invokeMethod<bool>('startAutoConnect', {'address': device.address}) ?? false;
+  }
+
   @override
   Future<List<BluetoothDevice>> getPairedDevices() async {
     final rawDevices = await methodChannel.invokeMethod('getPairedDevices');
@@ -74,6 +89,12 @@ class MethodChannelEasyBluePrinter extends EasyBluePrinterPlatform {
 
   @override
   Future<void> commitPrint() async {
-    await methodChannel.invokeMethod('commitPrint');
+    // O iOS responde `false`, sem lançar, quando a impressora cai no meio do
+    // envio. Ignorar isso anunciava o cupom como impresso e, com a reconexão
+    // automática, deixava as linhas seguintes saírem soltas no papel.
+    final sent = await methodChannel.invokeMethod<bool>('commitPrint');
+    if (sent == false) {
+      throw PlatformException(code: 'PRINT_ERROR', message: 'The printer disconnected before the data was sent');
+    }
   }
 }

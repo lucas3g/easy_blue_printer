@@ -1,7 +1,7 @@
 import Flutter
 import UIKit
 
-public class EasyBluePrinterPlugin: NSObject, FlutterPlugin {
+public class EasyBluePrinterPlugin: NSObject, FlutterPlugin, FlutterStreamHandler {
 
     private let printQueue = DispatchQueue(label: "com.maktubcompany.easy_blue_printer.print")
 
@@ -9,6 +9,24 @@ public class EasyBluePrinterPlugin: NSObject, FlutterPlugin {
         let channel = FlutterMethodChannel(name: "easy_blue_printer", binaryMessenger: registrar.messenger())
         let instance = EasyBluePrinterPlugin()
         registrar.addMethodCallDelegate(instance, channel: channel)
+
+        let connection = FlutterEventChannel(
+            name: "easy_blue_printer/connection",
+            binaryMessenger: registrar.messenger()
+        )
+        connection.setStreamHandler(instance)
+    }
+
+    public func onListen(withArguments arguments: Any?, eventSink events: @escaping FlutterEventSink) -> FlutterError? {
+        AppModule.listenConnectionUseCase.execute(listener: { connected in
+            DispatchQueue.main.async { events(connected) }
+        })
+        return nil
+    }
+
+    public func onCancel(withArguments arguments: Any?) -> FlutterError? {
+        AppModule.listenConnectionUseCase.execute(listener: nil)
+        return nil
     }
 
     public func handle(_ call: FlutterMethodCall, result: @escaping FlutterResult) {
@@ -32,6 +50,18 @@ public class EasyBluePrinterPlugin: NSObject, FlutterPlugin {
                     let success = AppModule.connectDeviceUseCase.execute(address: deviceAddress)
                     DispatchQueue.main.async {
                         result(success)
+                    }
+                }
+            } else {
+                result(FlutterError(code: "400", message: "Invalid arguments", details: nil))
+            }
+
+        case "startAutoConnect":
+            if let args = call.arguments as? [String: Any], let address = args["address"] as? String {
+                DispatchQueue.global().async {
+                    let waiting = AppModule.startAutoConnectUseCase.execute(address: address)
+                    DispatchQueue.main.async {
+                        result(waiting)
                     }
                 }
             } else {

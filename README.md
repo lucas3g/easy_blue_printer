@@ -20,6 +20,7 @@ A Flutter plugin for Bluetooth thermal printers. Scan, connect, and print text o
 - Print images from bytes
 - Print empty lines (paper feed)
 - Check connection status
+- Reconnect automatically when the printer is turned on (iOS) and be told when it drops
 - Configure paper roll size (58mm, 80mm, or custom) for accurate image printing
 - **Built-in print queue** — sequential, non-concurrent writes with no manual delays needed
 - Works on **Android** and **iOS**
@@ -177,6 +178,32 @@ Future<bool> disconnectFromDevice()
 ```
 
 **Returns:** `true` if disconnected successfully.
+
+---
+
+### `startAutoConnect(device)`
+
+Waits for a known printer and connects as soon as it is turned on or back in range.
+
+```dart
+Future<bool> startAutoConnect(BluetoothDevice device)
+```
+
+**Returns:** `true` when the system took over the wait (iOS) — follow `connectionChanges` to know when it connects. `false` when it cannot: always on Android, where Bluetooth Classic has no such feature. In that case call `connectToDevice` again from time to time; each attempt with the printer off keeps the radio busy for about 5 seconds, so space them out.
+
+The wait ends with `disconnectFromDevice()`.
+
+---
+
+### `connectionChanges`
+
+Connection changes that did not come from a call: `false` when the printer drops, `true` when the automatic connection completes.
+
+```dart
+Stream<bool> get connectionChanges
+```
+
+On Android the system may take around 20 seconds to notice that a printer was turned off.
 
 ---
 
@@ -544,6 +571,7 @@ This project is distributed under the MIT license. See the [LICENSE](LICENSE) fi
 - Imprimir imagens a partir de bytes
 - Imprimir linhas em branco (alimentar papel)
 - Verificar status da conexao
+- Reconectar sozinho quando a impressora e ligada (iOS) e saber quando ela cai
 - Configurar o tamanho da bobina (58mm, 80mm ou customizado) para impressao correta de imagens
 - **Fila de impressao embutida** — envios sequenciais e nao concorrentes, sem necessidade de delays manuais
 - Funciona no **Android** e **iOS**
@@ -702,6 +730,32 @@ Future<bool> disconnectFromDevice()
 ```
 
 **Retorno:** `true` se desconectou com sucesso.
+
+---
+
+### `startAutoConnect(device)`
+
+Espera por uma impressora conhecida e conecta assim que ela for ligada ou voltar ao alcance.
+
+```dart
+Future<bool> startAutoConnect(BluetoothDevice device)
+```
+
+**Retorno:** `true` quando o sistema assumiu a espera (iOS) — acompanhe `connectionChanges` para saber quando conectou. `false` quando nao da: sempre no Android, onde o Bluetooth classico nao tem esse recurso. Nesse caso chame `connectToDevice` de novo de tempos em tempos; cada tentativa com a impressora desligada ocupa o radio por cerca de 5 segundos, entao deixe um intervalo entre elas.
+
+A espera termina com `disconnectFromDevice()`.
+
+---
+
+### `connectionChanges`
+
+Mudancas de conexao que nao vieram de uma chamada: `false` quando a impressora cai, `true` quando a conexao automatica se completa.
+
+```dart
+Stream<bool> get connectionChanges
+```
+
+No Android o sistema pode levar cerca de 20 segundos para perceber que a impressora foi desligada.
 
 ---
 

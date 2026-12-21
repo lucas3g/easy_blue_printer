@@ -35,6 +35,15 @@ abstract class EasyBluePrinterPlatform extends PlatformInterface {
 
   Future<bool> disconnectFromDevice();
 
+  /// Connection changes nobody asked for: `false` when the printer drops,
+  /// `true` when the system connects to the one given to [startAutoConnect].
+  Stream<bool> get connectionChanges => throw UnimplementedError('connectionChanges has not been implemented.');
+
+  /// Asks the system to connect to [device] whenever it becomes available.
+  /// Resolves to `false` when the caller has to retry by itself.
+  Future<bool> startAutoConnect(BluetoothDevice device) =>
+      throw UnimplementedError('startAutoConnect() has not been implemented.');
+
   Future<bool> printData({required String data, required FS fontSize, required TA textAlign, required bool bold});
 
   Future<void> printEmptyLine({required int callTimes});

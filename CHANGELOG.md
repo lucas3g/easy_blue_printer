@@ -1,5 +1,16 @@
 # Changelog
 
+## [2.5.0] - 2026-12-21
+
+### Added
+- `startAutoConnect(device)`: connects to a known printer as soon as it is turned on or comes back in range. On iOS the wait is handed to CoreBluetooth, whose pending connections never expire, so there is no scanning or polling; it is re-armed after a drop and after Bluetooth is turned back on, and ends with `disconnectFromDevice`. It returns `false` when the system cannot take over the wait — always on Android, where Bluetooth Classic has no equivalent — and the app has to retry `connectToDevice` at its own pace.
+- `connectionChanges`: stream of the changes that did not come from a call — `false` when the printer drops, `true` when the automatic connection completes. Until now an app only noticed a drop on the next failed print.
+
+### Fixed
+- **iOS**: a print interrupted by a disconnect completed as if it had been sent, because the `false` answered by the native side was ignored. It now throws a `PlatformException` with code `PRINT_ERROR`, as on Android.
+- **Android**: a failed `connectToDevice` left its socket open, and a new connection dropped the reference to the previous one without closing it. Concurrent attempts are now serialized, and `disconnectFromDevice` interrupts one in progress.
+- A document interrupted by a drop is never resumed on the connection that comes after it, which would print from the middle of an image.
+
 ## [2.4.0] - 2026-11-03
 
 ### Fixed

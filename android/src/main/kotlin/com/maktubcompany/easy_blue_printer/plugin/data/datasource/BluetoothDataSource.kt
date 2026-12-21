@@ -14,8 +14,23 @@ import java.util.UUID
 class BluetoothDataSource {
     private val bluetoothAdapter: BluetoothAdapter? = BluetoothAdapter.getDefaultAdapter()
 
+    // Lidos e trocados por threads diferentes: a da conexão, a da impressão e
+    // a principal, que recebe a queda do link.
+    @Volatile
     private var _device: BluetoothDeviceEntity? = null
+
+    @Volatile
     private var _socket: BluetoothSocket? = null
+
+    /// O socket da tentativa em curso, à parte para que `disconnectToDevice`
+    /// consiga interrompê-la: o `connect()` dele só volta quando fecha.
+    @Volatile
+    private var connectingSocket: BluetoothSocket? = null
+
+    /// Uma conexão por vez: a tentativa automática e o toque do usuário podem
+    /// chegar juntos.
+    private val connectLock = Any()
+
     var paperWidth: Int = 384
 
     /// O aquecimento pedido pelo chamador, guardado porque o `ESC @` no fim de
@@ -72,7 +87,7 @@ class BluetoothDataSource {
             ?: emptyList()
     }
 
-    fun connectToDevice(address: String): Boolean {
+    fun connectToDevice(address: String): Boolean = synchronized(connectLock) {
         val device = bluetoothAdapter?.bondedDevices?.find { it.address == address }
         val uuid = UUID.fromString("00001101-0000-1000-8000-00805F9B34FB")
 
@@ -80,20 +95,54 @@ class BluetoothDataSource {
             return false
         }
 
-        return try {
-            bluetoothAdapter?.cancelDiscovery()
+        bluetoothAdapter?.cancelDiscovery()
+        closeConnection()
 
-            _socket = device.createRfcommSocketToServiceRecord(uuid)
-            _socket?.connect()
-
-            if (_socket?.isConnected == true) {
-                _device = BluetoothDeviceEntity(device.name, device.address)
-                true
-            } else {
-                false
-            }
+        val socket = device.createRfcommSocketToServiceRecord(uuid)
+        connectingSocket = socket
+        try {
+            socket.connect()
+            _device = BluetoothDeviceEntity(device.name ?: "", device.address)
+            _socket = socket
         } catch (e: IOException) {
+            // Sem fechar, cada tentativa com a impressora desligada deixaria
+            // um socket aberto para trás.
+            closeQuietly(socket)
             throw e
+        } finally {
+            connectingSocket = null
+        }
+
+        // Um `disconnectToDevice` pode ter fechado o socket nesse meio-tempo.
+        val connected = socket.isConnected
+        if (!connected) closeConnection()
+        connected
+    }
+
+    /// O link com [address] caiu — ou o de qualquer aparelho, quando é nulo e
+    /// o Bluetooth foi desligado. Devolve se era o da impressora conectada.
+    ///
+    /// O `isConnected` do socket não serve para isso: ele continua verdadeiro
+    /// depois que a impressora some, até alguém fechar o socket.
+    fun onLinkLost(address: String?): Boolean {
+        val device = _device ?: return false
+        if (address != null && device.address != address) return false
+        closeConnection()
+        return true
+    }
+
+    private fun closeConnection() {
+        val socket = _socket
+        _device = null
+        _socket = null
+        closeQuietly(socket)
+    }
+
+    private fun closeQuietly(socket: BluetoothSocket?) {
+        try {
+            socket?.close()
+        } catch (e: IOException) {
+            Log.w("EasyBluePrinter", "Failed to close the socket", e)
         }
     }
 
@@ -160,11 +209,14 @@ class BluetoothDataSource {
         // esperar, e mais rápido enche o buffer dela — que é o que fazia o
         // raster ser abandonado no meio.
         val delayMs = (chunkSize * 1000L / bytesPerSecond()).coerceAtLeast(1L)
+        // O mesmo socket até o fim: depois de uma queda e reconexão, seguir no
+        // socket novo despejaria o meio de um documento na impressora.
+        val socket = _socket ?: throw IOException("Impressora desconectada")
         var offset = 0
         while (offset < bytes.size) {
-            if (_socket?.isConnected != true) throw IOException("Socket desconectado durante envio")
+            if (!socket.isConnected) throw IOException("Socket desconectado durante envio")
             val end = minOf(offset + chunkSize, bytes.size)
-            val outputStream = _socket!!.outputStream
+            val outputStream = socket.outputStream
             var attempt = 0
             while (true) {
                 try {
@@ -184,15 +236,10 @@ class BluetoothDataSource {
     }
 
     fun disconnectToDevice(): Boolean {
-        return try {
-            _socket?.close()
-            _device = null
-            _socket = null
-            printBuffer.reset()
-            true
-        } catch (e: IOException) {
-            throw e
-        }
+        closeQuietly(connectingSocket)
+        closeConnection()
+        printBuffer.reset()
+        return true
     }
 
     fun isConnected(): Boolean {
