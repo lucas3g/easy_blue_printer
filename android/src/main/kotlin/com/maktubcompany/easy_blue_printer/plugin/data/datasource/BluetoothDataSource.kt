@@ -31,6 +31,11 @@ class BluetoothDataSource {
     /// chegar juntos.
     private val connectLock = Any()
 
+    /// `_device` e `_socket` mudam sempre juntos: uma queda entre um e outro
+    /// deixaria um socket morto sem aparelho, e nenhuma queda seguinte seria
+    /// reconhecida. Nunca segurar durante IO: a thread principal também o usa.
+    private val stateLock = Any()
+
     var paperWidth: Int = 384
 
     /// O aquecimento pedido pelo chamador, guardado porque o `ESC @` no fim de
@@ -98,12 +103,17 @@ class BluetoothDataSource {
         bluetoothAdapter?.cancelDiscovery()
         closeConnection()
 
+        // Lido antes de conectar: é uma chamada ao sistema, e uma queda durante
+        // ela passaria sem ser notada.
+        val entity = BluetoothDeviceEntity(device.name ?: "", device.address)
         val socket = device.createRfcommSocketToServiceRecord(uuid)
         connectingSocket = socket
         try {
             socket.connect()
-            _device = BluetoothDeviceEntity(device.name ?: "", device.address)
-            _socket = socket
+            synchronized(stateLock) {
+                _device = entity
+                _socket = socket
+            }
         } catch (e: IOException) {
             // Sem fechar, cada tentativa com a impressora desligada deixaria
             // um socket aberto para trás.
@@ -125,17 +135,25 @@ class BluetoothDataSource {
     /// O `isConnected` do socket não serve para isso: ele continua verdadeiro
     /// depois que a impressora some, até alguém fechar o socket.
     fun onLinkLost(address: String?): Boolean {
-        val device = _device ?: return false
-        if (address != null && device.address != address) return false
-        closeConnection()
+        val socket = synchronized(stateLock) {
+            val device = _device ?: return false
+            if (address != null && device.address != address) return false
+            detachSocket()
+        }
+        closeQuietly(socket)
         return true
     }
 
     private fun closeConnection() {
+        closeQuietly(synchronized(stateLock) { detachSocket() })
+    }
+
+    /// Só com o `stateLock` na mão.
+    private fun detachSocket(): BluetoothSocket? {
         val socket = _socket
         _device = null
         _socket = null
-        closeQuietly(socket)
+        return socket
     }
 
     private fun closeQuietly(socket: BluetoothSocket?) {
